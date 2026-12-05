@@ -6,6 +6,48 @@ from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 from dotenv import load_dotenv
 
+try:
+    import openai as _openai_mod
+    _OPENAI_AUTH_ERRORS = (_openai_mod.AuthenticationError,)
+    _OPENAI_RATE_ERRORS = (_openai_mod.RateLimitError,)
+    _OPENAI_API_ERRORS  = (_openai_mod.APIError,)
+except Exception:
+    _OPENAI_AUTH_ERRORS = ()
+    _OPENAI_RATE_ERRORS = ()
+    _OPENAI_API_ERRORS  = ()
+
+
+def _friendly_openai_error(e):
+    """Return (message, http_status) for OpenAI errors, or None if not an OpenAI error."""
+    msg = str(e)
+    if _OPENAI_AUTH_ERRORS and isinstance(e, _OPENAI_AUTH_ERRORS):
+        if "expired" in msg.lower():
+            return "Your OpenAI API key has expired. Please go to platform.openai.com, create a new key, and update it here.", 401
+        return "Invalid OpenAI API key. Please check your key at platform.openai.com and update it.", 401
+    if _OPENAI_RATE_ERRORS and isinstance(e, _OPENAI_RATE_ERRORS):
+        if "quota" in msg.lower() or "insufficient_quota" in msg.lower():
+            return "Your OpenAI account has run out of credits. Please add credits at platform.openai.com/account/billing.", 402
+        return "OpenAI rate limit reached. Please wait a moment and try again.", 429
+    if _OPENAI_API_ERRORS and isinstance(e, _OPENAI_API_ERRORS):
+        # Try to surface a clean sub-message
+        for phrase in ("model_not_found", "The model", "does not exist"):
+            if phrase in msg:
+                return f"OpenAI model error: {msg.split('message')[1][:120] if 'message' in msg else msg[:120]}", 400
+        return f"OpenAI API error: {msg[:200]}", 500
+    # Catch raw string patterns for cases where the exception wasn't typed
+    low = msg.lower()
+    if "expired_secret_key" in low or "api key has expired" in low:
+        return "Your OpenAI API key has expired. Please go to platform.openai.com, create a new key, and update it here.", 401
+    if "invalid_api_key" in low or "incorrect api key" in low:
+        return "Invalid OpenAI API key. Please check your key at platform.openai.com and update it.", 401
+    if "insufficient_quota" in low or "you exceeded your current quota" in low:
+        return "Your OpenAI account has run out of credits. Please add credits at platform.openai.com/account/billing.", 402
+    if "rate_limit_exceeded" in low:
+        return "OpenAI rate limit reached. Please wait a moment and try again.", 429
+    if "model_not_found" in low:
+        return "The selected OpenAI model is not available on your account. Try a different model.", 400
+    return None
+
 load_dotenv()
 
 from pdf_utils import extract_chapters
@@ -88,6 +130,9 @@ def preview_chapters():
         })
     except Exception as e:
         traceback.print_exc()
+        friendly = _friendly_openai_error(e)
+        if friendly:
+            return jsonify({"error": friendly[0]}), friendly[1]
         return jsonify({"error": str(e)}), 500
 
 
@@ -218,6 +263,9 @@ def summarize_book():
         })
     except Exception as e:
         traceback.print_exc()
+        friendly = _friendly_openai_error(e)
+        if friendly:
+            return jsonify({"error": friendly[0]}), friendly[1]
         return jsonify({"error": str(e)}), 500
 
 
