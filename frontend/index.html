@@ -1447,7 +1447,7 @@ function cleanApiError(msg){
   const mCode = msg.match(/^Error code: \d+ - (.+)$/s);
   if(mCode){
     try{ const obj = JSON.parse(mCode[1].replace(/'/g,'"')); return obj?.error?.message || mCode[1]; }
-    catch(){ return mCode[1]; }
+    catch(_){ return mCode[1]; }
   }
   return msg;
 }
