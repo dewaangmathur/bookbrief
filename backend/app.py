@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import traceback
 import concurrent.futures
@@ -269,6 +270,37 @@ def summarize_book():
         return jsonify({"error": str(e)}), 500
 
 
+def summary_blocks(summary, title=""):
+    """Split a summary into (text, is_heading) paragraphs, removing the Markdown
+    (#, **) the model sometimes adds. Keep in sync with summaryBlocks() in
+    frontend/index.html."""
+    def strip(t):
+        return re.sub(r"\*\*|__", "", t).strip()
+
+    blocks, para = [], []
+
+    def flush():
+        text = strip("\n".join(para))
+        if text:
+            blocks.append((text, False))
+        para.clear()
+
+    for line in (summary or "").splitlines():
+        heading = re.match(r"^\s*#{1,6}\s+(.+)$", line)
+        if heading:
+            flush()
+            text = strip(heading.group(1))
+            # skip a heading that only repeats the chapter title
+            if text and text != (title or "").strip():
+                blocks.append((text, True))
+        elif not line.strip():
+            flush()
+        else:
+            para.append(line.strip())
+    flush()
+    return blocks
+
+
 @app.route("/api/export/docx", methods=["POST"])
 def export_docx():
     """Generate and return a Word (.docx) document from summary data."""
@@ -276,6 +308,7 @@ def export_docx():
     from docx import Document
     from docx.shared import Pt, Inches, RGBColor
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
     from flask import send_file
 
     body = request.get_json(silent=True) or {}
@@ -296,6 +329,13 @@ def export_docx():
     style = doc.styles['Normal']
     style.font.name = 'Georgia'
     style.font.size = Pt(12)
+    # Word picks a font per script. Set them all, otherwise characters such as
+    # curly quotes can fall back to a different font that looks bigger/smaller.
+    r_fonts = style.element.get_or_add_rPr().get_or_add_rFonts()
+    for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+        r_fonts.set(qn(attr), "Georgia")
+    for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+        r_fonts.attrib.pop(qn(attr), None)
 
     # ── Cover info ───────────────────────────────────────────────────────
     book_name = (data.get("filename") or "Book Summary").replace(".pdf", "")
@@ -356,11 +396,14 @@ def export_docx():
         m.runs[0].font.color.rgb = RGBColor(0x6f, 0x66, 0x56)
 
         # Summary body
-        for para_text in (ch.get("summary") or "").split("\n\n"):
-            if para_text.strip():
-                p = doc.add_paragraph(para_text.strip())
-                p.paragraph_format.space_after = Pt(6)
-                p.paragraph_format.line_spacing = Pt(16)
+        for text, is_heading in summary_blocks(ch.get("summary"), ch.get("title")):
+            p = doc.add_paragraph()
+            r = p.add_run(text)
+            r.font.size = Pt(12)
+            r.bold = is_heading
+            p.paragraph_format.keep_with_next = is_heading
+            p.paragraph_format.space_after = Pt(6)
+            p.paragraph_format.line_spacing = Pt(16)
 
         doc.add_paragraph()  # spacing between chapters
 
