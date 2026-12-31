@@ -369,7 +369,7 @@ def export_docx():
     doc.save(buf)
     buf.seek(0)
 
-    safe_name = book_name.replace(" ", "_")[:60]
+    safe_name = book_name.replace(" ", "_")[:120]
     return send_file(
         buf,
         as_attachment=True,

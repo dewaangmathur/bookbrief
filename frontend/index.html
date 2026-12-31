@@ -3068,9 +3068,22 @@ function generateBeautifulPdf(data){
   let lastPart    = undefined;
   let chIdx       = 0;
 
+  const tocLineH  = 5;   // spacing between wrapped lines of one entry
+  const tocTitleW = TW - 28;
+
   for(const ch of data.chapters){
-    // overflow to next ToC page
-    if(tocY > H - 20){
+    // Long titles wrap onto extra lines — they are never cut off
+    sf('normal', 11, BLACK);
+    const titleLines = doc.splitTextToSize(ch.title || '', tocTitleW);
+    sf('bold', 9, MGREY);
+    const startsPart = hasParts && ch.part !== lastPart;
+    const partLines  = startsPart
+      ? doc.splitTextToSize((ch.part || 'Other').toUpperCase(), TW) : [];
+
+    // overflow to next ToC page (keeps a part heading with its first entry)
+    const needed = (startsPart ? partLines.length * 4 + 8 : 0)
+                 + (titleLines.length - 1) * tocLineH;
+    if(tocY + needed > H - 20){
       footer('Contents');
       newPage();
       tocCurPage = pageNum;
@@ -3080,32 +3093,31 @@ function generateBeautifulPdf(data){
     }
 
     // part heading
-    if(hasParts && ch.part !== lastPart){
+    if(startsPart){
       lastPart = ch.part;
       if(tocY > 32) tocY += 3;
       sf('bold', 9, MGREY);
-      doc.text((ch.part || 'Other').toUpperCase(), ML, tocY);
-      tocY += 5;
+      partLines.forEach((l, i) => doc.text(l, ML, tocY + i * 4));
+      tocY += (partLines.length - 1) * 4 + 5;
       rule(tocY - 1, RULE);
       tocY += 4;
     }
 
-    const rowH = 7.5;
+    const rowH   = 7.5;
+    const rowTop = tocY - 6;
 
     // number
     sf('bold', 9, MGREY);
     doc.text(String(chIdx + 1).padStart(2,'0'), ML, tocY);
 
-    // title — truncate to fit
+    // title — wrapped; the leader and page number sit on its last line
     sf('normal', 11, BLACK);
-    const maxW   = TW - 28;
-    const full   = ch.title || '';
-    const fitted = doc.splitTextToSize(full, maxW)[0];
-    doc.text(fitted + (fitted.length < full.length ? '…' : ''), ML + 10, tocY);
+    titleLines.forEach((l, i) => doc.text(l, ML + 10, tocY + i * tocLineH));
+    const usedW = doc.getTextWidth(titleLines[titleLines.length - 1] || '') + 10;
+    tocY += (titleLines.length - 1) * tocLineH;
 
     // dotted leader
     sf('normal', 8, [180,180,180]);
-    const usedW     = doc.getTextWidth(fitted) + 10;
     const dotsStart = ML + usedW + 2;
     const dotsEnd   = W - MR - 16;
     if(dotsEnd > dotsStart + 4){
@@ -3119,7 +3131,7 @@ function generateBeautifulPdf(data){
 
     // store for back-fill
     tocEntries.push({ chapterIdx: chIdx, pdfPage: tocCurPage,
-                      x: ML, y: tocY - 6, w: TW, h: rowH });
+                      x: ML, y: rowTop, w: TW, h: tocY - 6 + rowH - rowTop });
 
     tocY += rowH;
     chIdx++;
@@ -3169,8 +3181,9 @@ function generateBeautifulPdf(data){
     // part label
     if(ch.part){
       sf('normal', 7.5, MGREY);
-      doc.text(ch.part.toUpperCase(), ML, cy);
-      cy += 5.5;
+      const pLines = doc.splitTextToSize(ch.part.toUpperCase(), TW - 18);
+      pLines.forEach((l, i) => doc.text(l, ML, cy + i * 3.5));
+      cy += (pLines.length - 1) * 3.5 + 5.5;
     }
 
     // title — big and bold
@@ -3218,7 +3231,7 @@ function generateBeautifulPdf(data){
 
     // erase placeholder and write real page number
     doc.setFillColor(...WHITE);
-    doc.rect(W - MR - 12, entry.y, 12, entry.h, 'F');
+    doc.rect(W - MR - 12, entry.y + entry.h - 7.5, 12, 7.5, 'F');
     sf('normal', 9, BLACK);
     doc.text(String(dest), W - MR, entry.y + entry.h - 1.5, {align:'right'});
 
