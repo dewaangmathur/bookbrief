@@ -900,6 +900,12 @@
     border-bottom:1px solid var(--rule);
   }
   tr.part-row:first-child td{padding-top:6px;}
+  /* Chapter selection */
+  table.toc .toc-check{ width:30px; padding-right:0; }
+  .toc-check input{ width:16px; height:16px; accent-color:var(--gold); cursor:pointer; display:block; }
+  #tocBody label{ cursor:pointer; }
+  #tocBody tr.excluded td:not(.toc-check){ opacity:.42; }
+  #tocBody tr.excluded label{ text-decoration:line-through; }
   .toc-bar{
     height:5px; background:var(--paper-2); border-radius:3px;
     overflow:hidden; width:100%; max-width:160px;
@@ -1159,9 +1165,13 @@
     <h2><span class="num">2</span> Table of contents</h2>
     <div id="tocMeta" class="hint" style="margin-bottom:10px;"></div>
     <table class="toc" id="tocTable">
-      <thead><tr><th>Chapter</th><th>Pages</th><th></th></tr></thead>
+      <thead><tr>
+        <th class="toc-check"><input type="checkbox" id="tocCheckAll" checked aria-label="All chapters" /></th>
+        <th>Chapter</th><th>Pages</th><th></th>
+      </tr></thead>
       <tbody id="tocBody"></tbody>
     </table>
+    <div id="tocSelected" class="hint" style="margin-top:10px;" aria-live="polite"></div>
 
     <!-- Model selector chip -->
     <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--rule); display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
@@ -1271,6 +1281,18 @@
   </div>
 
   <footer id="footerEl">BookBrief · gpt-4o-mini · Made with ☕</footer>
+</div>
+
+<!-- ── Remove chapter modal ──────────────────────────────────────────── -->
+<div class="modal-backdrop" id="removeChBackdrop">
+  <div class="modal" style="max-width:420px;" role="dialog" aria-modal="true" aria-labelledby="removeChTitle">
+    <h3 id="removeChTitle"></h3>
+    <p id="removeChBody" style="font-size:15px; line-height:1.6; margin-bottom:20px; overflow-wrap:anywhere;"></p>
+    <div class="modal-row">
+      <button class="secondary" id="removeChCancel"></button>
+      <button id="removeChOk"></button>
+    </div>
+  </div>
 </div>
 
 <!-- ── Start Over modal ──────────────────────────────────────────────── -->
@@ -1713,6 +1735,110 @@ dropZone.addEventListener('drop', e => {
   }
 });
 
+// ── Chapter selection ─────────────────────────────────────────────────────
+// chapterIncluded[i] says whether currentChapters[i] goes into the summary.
+let chapterIncluded = [];
+const tocCheckAll = document.getElementById('tocCheckAll');
+
+const SELECT_STRINGS = {
+  en: {
+    title:  'Remove from summary?',
+    one:    t => `“${t}” will not be part of the summary.`,
+    part:   (t, n) => `“${t}” and its ${n} selected chapter${n === 1 ? '' : 's'} will not be part of the summary.`,
+    all:    n => `All ${n} selected chapters will be removed. You can then tick only the ones you want.`,
+    ok:     'Yes, remove',
+    cancel: 'Keep it',
+    count:  (n, total) => `${n} of ${total} chapters will be summarized`,
+    none:   'Select at least one chapter to summarize.',
+  },
+  de: {
+    title:  'Aus der Zusammenfassung entfernen?',
+    one:    t => `„${t}“ wird nicht in die Zusammenfassung aufgenommen.`,
+    part:   (t, n) => `„${t}“ und ${n === 1 ? 'das ausgewählte Kapitel' : `die ${n} ausgewählten Kapitel`} darin werden nicht in die Zusammenfassung aufgenommen.`,
+    all:    n => `Alle ${n} ausgewählten Kapitel werden entfernt. Danach kannst du nur die gewünschten auswählen.`,
+    ok:     'Ja, entfernen',
+    cancel: 'Behalten',
+    count:  (n, total) => `${n} von ${total} Kapiteln werden zusammengefasst`,
+    none:   'Wähle mindestens ein Kapitel aus.',
+  },
+};
+function selectStrings(){ return SELECT_STRINGS[currentLang] || SELECT_STRINGS.en; }
+
+// Shows the confirmation box; resolves to true only on "Yes, remove"
+function confirmRemove(message){
+  const s        = selectStrings();
+  const backdrop = document.getElementById('removeChBackdrop');
+  const ok       = document.getElementById('removeChOk');
+  const cancel   = document.getElementById('removeChCancel');
+  setText('removeChTitle', s.title);
+  setText('removeChBody',  message);
+  ok.textContent     = s.ok;
+  cancel.textContent = s.cancel;
+  const before = document.activeElement;
+  backdrop.classList.add('open');
+  cancel.focus();
+  return new Promise(resolve => {
+    function done(answer){
+      backdrop.classList.remove('open');
+      ok.onclick = cancel.onclick = backdrop.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      if(before) before.focus();
+      resolve(answer);
+    }
+    function onKey(e){ if(e.key === 'Escape') done(false); }
+    ok.onclick       = () => done(true);
+    cancel.onclick   = () => done(false);
+    backdrop.onclick = e => { if(e.target === backdrop) done(false); };
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+function partIndexes(box){
+  return box.dataset.members.split(',').map(Number);
+}
+
+function refreshSelection(){
+  const s     = selectStrings();
+  const total = chapterIncluded.length;
+  const count = chapterIncluded.filter(Boolean).length;
+  const paint = (box, members) => {
+    const on = members.filter(i => chapterIncluded[i]).length;
+    box.checked       = on === members.length;
+    box.indeterminate = on > 0 && on < members.length;
+  };
+  tocBody.querySelectorAll('input[data-idx]').forEach(box => {
+    box.checked = chapterIncluded[+box.dataset.idx];
+    box.closest('tr').classList.toggle('excluded', !box.checked);
+  });
+  tocBody.querySelectorAll('input[data-members]').forEach(box => paint(box, partIndexes(box)));
+  paint(tocCheckAll, chapterIncluded.map((_, i) => i));
+  setText('tocSelected', !total ? '' : count ? s.count(count, total) : s.none);
+  summarizeBtn.disabled = count === 0;
+}
+
+// Ticking adds straight away; unticking asks first
+async function setIncluded(members, include, message){
+  if(!include && !(await confirmRemove(message))){ refreshSelection(); return; }
+  members.forEach(i => { chapterIncluded[i] = include; });
+  refreshSelection();
+}
+
+tocBody.addEventListener('change', e => {
+  const box = e.target, s = selectStrings();
+  if(box.dataset.idx !== undefined){
+    const i = +box.dataset.idx;
+    setIncluded([i], box.checked, s.one(currentChapters[i].title));
+  } else if(box.dataset.members){
+    const members = partIndexes(box);
+    const on = members.filter(i => chapterIncluded[i]).length;
+    setIncluded(members, box.checked, s.part(currentChapters[members[0]].part || 'Unsectioned', on));
+  }
+});
+tocCheckAll.addEventListener('change', () => {
+  const on = chapterIncluded.filter(Boolean).length;
+  setIncluded(chapterIncluded.map((_, i) => i), tocCheckAll.checked, selectStrings().all(on));
+});
+
 async function loadToc(filename){
   clearErr();
   currentFilename = filename;
@@ -1720,7 +1846,9 @@ async function loadToc(filename){
   tocPanel.style.display = 'block';
   tocMeta.textContent = 'Detecting chapters…';
   tocBody.innerHTML = '';
-  summarizeBtn.disabled = true;
+  currentChapters = null;
+  chapterIncluded = [];
+  refreshSelection();
   lockDropZone();
   showWaitSnake('Detecting chapters — LLM is reading your book\'s table of contents…');
   try{
@@ -1733,6 +1861,7 @@ async function loadToc(filename){
     if(!res.ok) throw new Error(data.error || 'Failed to detect chapters');
     // cache for summarize — avoids re-running chapter detection
     currentChapters = data.chapters;
+    chapterIncluded = data.chapters.map(() => true); // everything selected by default
     currentDetectionMethod = data.detection_method;
     addRecentBook(filename, data.total_pages); // update with real page count
     const maxPages = Math.max(...data.chapters.map(c => c.pages));
@@ -1741,21 +1870,27 @@ async function loadToc(filename){
     const hasParts = data.chapters.some(c => c.part);
     let rows = '';
     let lastPart = undefined;
-    for (const c of data.chapters) {
+    for (const [i, c] of data.chapters.entries()) {
       const part = c.part || null;
       if (hasParts && part !== lastPart) {
-        rows += `<tr class="part-row"><td colspan="3">${part ? escapeHtml(part) : 'Unsectioned'}</td></tr>`;
+        const members = [];
+        for (let j = i; j < data.chapters.length && (data.chapters[j].part || null) === part; j++) members.push(j);
+        rows += `<tr class="part-row">
+          <td class="toc-check"><input type="checkbox" id="tocPart-${i}" data-members="${members.join(',')}" checked /></td>
+          <td colspan="3"><label for="tocPart-${i}">${part ? escapeHtml(part) : 'Unsectioned'}</label></td>
+        </tr>`;
         lastPart = part;
       }
       rows += `
         <tr>
-          <td>${escapeHtml(c.title)}</td>
+          <td class="toc-check"><input type="checkbox" id="tocCh-${i}" data-idx="${i}" checked /></td>
+          <td><label for="tocCh-${i}">${escapeHtml(c.title)}</label></td>
           <td><span class="pages-num">${c.pages}p</span></td>
           <td><div class="toc-bar"><div class="toc-bar-fill" style="width:${(c.pages/maxPages*100).toFixed(0)}%"></div></div></td>
         </tr>`;
     }
     tocBody.innerHTML = rows;
-    summarizeBtn.disabled = false;
+    refreshSelection();
     // drop zone stays locked — user must Start Over to upload new PDF
   }catch(e){
     showErr(cleanApiError(e.message));
@@ -1769,6 +1904,8 @@ async function loadToc(filename){
 
 summarizeBtn.addEventListener('click', async () => {
   if(!currentFilename) return;
+  // an empty list would make the server summarize the whole book
+  if(currentChapters && !chapterIncluded.some(Boolean)){ showErr(selectStrings().none); return; }
   if(!getApiKey()){ showErr('Add your OpenAI API key above first.'); return; }
   clearErr();
   summarizeStatus.classList.add('active');
@@ -1788,7 +1925,8 @@ summarizeBtn.addEventListener('click', async () => {
         words_per_page: parseInt(wppSlider.value),
         max_words: parseInt(maxWordsSlider.value),
         model: activeModel.id,
-        chapters: currentChapters,
+        // null when detection failed — the server then detects chapters itself
+        chapters: currentChapters && currentChapters.filter((_, i) => chapterIncluded[i]),
         detection_method: currentDetectionMethod,
         summary_language: document.querySelector('input[name="summLang"]:checked')?.value || 'en',
       })
@@ -2551,6 +2689,9 @@ function applyLang(lang){
 
   // step 1 heading
   setText('step1Label', s.step1);
+
+  // chapter selection line
+  if(chapterIncluded.length) refreshSelection();
 
   // start over button labels
   setText('startOverLabel',    currentLang === 'de' ? 'Neues Buch' : 'New book');
