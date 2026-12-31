@@ -1030,6 +1030,27 @@
   }
   .btn-pdf svg{flex-shrink:0;}
 
+  /* Export preview */
+  .preview-modal{
+    max-width:920px; height:90vh; padding:16px;
+    display:flex; flex-direction:column; gap:12px; overflow:hidden;
+  }
+  .preview-head{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .modal .preview-head h3{ margin:0; }
+  .preview-actions{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .preview-actions button{ padding:9px 14px; font-size:11px; }
+  .preview-actions a{ font-family:'JetBrains Mono', monospace; font-size:11px; color:var(--gold); }
+  #previewBody{ flex:1; min-height:0; overflow:auto; background:#8a8a8a; border-radius:var(--radius-sm); }
+  #previewBody iframe{ width:100%; height:100%; border:0; display:block; }
+  #previewBody .preview-msg{ color:#fff; text-align:center; padding:60px 20px; }
+  /* Word pages stay white paper with black text, also in dark mode */
+  #previewBody .docx-wrapper{ background:transparent; padding:16px; }
+  #previewBody .docx-wrapper > section.docx{ color:#000; max-width:100%; }
+  @media(max-width:700px){
+    #previewBody .docx-wrapper{ padding:6px; }
+    #previewBody .docx-wrapper > section.docx{ padding:24px 18px !important; width:100% !important; }
+  }
+
   footer{
     text-align:center;
     color:var(--muted);
@@ -1247,6 +1268,8 @@
           <button class="secondary" id="startOverBtn" onclick="openStartOver()" style="font-size:11px; padding:9px 14px; border-color:var(--rule);">
             ↺ <span id="startOverLabel">New book</span>
           </button>
+          <button class="secondary btn-pdf" id="previewPdfBtn" style="border-color:var(--rule);">Preview PDF</button>
+          <button class="secondary btn-pdf" id="previewDocxBtn" style="border-color:var(--rule);">Preview Word</button>
           <button class="gold btn-pdf" id="downloadPdfBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             PDF
@@ -1324,6 +1347,21 @@
         ↺ <span id="startOverConfirmLabel">Start fresh</span>
       </button>
     </div>
+  </div>
+</div>
+
+<!-- ── Export preview modal ──────────────────────────────────────────── -->
+<div class="modal-backdrop" id="previewBackdrop">
+  <div class="modal preview-modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+    <div class="preview-head">
+      <h3 id="previewTitle"></h3>
+      <div class="preview-actions">
+        <a id="previewNewTab" target="_blank" rel="noopener"></a>
+        <button class="gold" id="previewDownload"></button>
+        <button class="secondary" id="previewClose"></button>
+      </div>
+    </div>
+    <div id="previewBody"></div>
   </div>
 </div>
 
@@ -2644,6 +2682,10 @@ function applyLang(lang){
   if(pdfBtn){  const svg=pdfBtn.querySelector('svg');  pdfBtn.textContent=s.downloadPdf;  if(svg) pdfBtn.prepend(svg); }
   if(wordBtn){ const svg=wordBtn.querySelector('svg'); wordBtn.textContent=s.downloadWord; if(svg) wordBtn.prepend(svg); }
 
+  // preview buttons
+  setText('previewPdfBtn',  lang === 'de' ? 'PDF-Vorschau'  : 'Preview PDF');
+  setText('previewDocxBtn', lang === 'de' ? 'Word-Vorschau' : 'Preview Word');
+
   // model modal
   setText('chooseModelTitle',  s.chooseModelTitle);
   setText('modelNextBtn',      s.modelNextBtn);
@@ -3038,6 +3080,97 @@ function confirmSwitch(){
 
 })();
 
+// ── Export preview ────────────────────────────────────────────────────────
+// Shows the same file the download buttons produce, without saving it.
+const PREVIEW_STRINGS = {
+  en: { pdf:'PDF preview', docx:'Word preview', download:'Download', close:'Close', newTab:'Open in new tab ↗',
+        loading:'Preparing preview…', failed:'The preview could not be loaded. You can still download the file.' },
+  de: { pdf:'PDF-Vorschau', docx:'Word-Vorschau', download:'Herunterladen', close:'Schließen', newTab:'In neuem Tab öffnen ↗',
+        loading:'Vorschau wird erstellt…', failed:'Die Vorschau konnte nicht geladen werden. Du kannst die Datei trotzdem herunterladen.' },
+};
+const previewBackdrop = document.getElementById('previewBackdrop');
+const previewBody     = document.getElementById('previewBody');
+let previewUrl = null;
+let previewRun = 0; // ignores a slow preview that finishes after it was closed
+
+const loadedScripts = {};
+function loadScript(src){
+  return loadedScripts[src] ||= new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => { delete loadedScripts[src]; el.remove(); reject(new Error('Could not load ' + src)); };
+    document.head.appendChild(el);
+  });
+}
+
+async function openPreview(kind){
+  if(!lastResultData) return;
+  closePreview();
+  const run    = previewRun;
+  const data   = lastResultData;
+  const s      = PREVIEW_STRINGS[currentLang] || PREVIEW_STRINGS.en;
+  const newTab = document.getElementById('previewNewTab');
+  setText('previewTitle',    s[kind]);
+  setText('previewDownload', s.download);
+  setText('previewClose',    s.close);
+  newTab.textContent   = s.newTab;
+  newTab.style.display = 'none';
+  document.getElementById('previewDownload').onclick = () =>
+    document.getElementById(kind === 'pdf' ? 'downloadPdfBtn' : 'downloadDocxBtn').click();
+  const message = txt => { previewBody.innerHTML = `<div class="preview-msg">${escapeHtml(txt)}</div>`; };
+  message(s.loading);
+  previewBackdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  document.getElementById('previewClose').focus();
+
+  try{
+    if(kind === 'pdf'){
+      previewUrl = URL.createObjectURL(generateBeautifulPdf(data, { asBlob:true }));
+      const frame = document.createElement('iframe');
+      frame.title = s.pdf;
+      frame.src   = previewUrl;
+      previewBody.replaceChildren(frame);
+      // some phones cannot show a PDF inside a page
+      newTab.href = previewUrl;
+      newTab.style.display = '';
+    } else {
+      const [res] = await Promise.all([
+        fetch(`${API}/api/export/docx`, {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ data })
+        }),
+        loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js')
+          .then(() => loadScript('https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js')),
+      ]);
+      if(!res.ok) throw new Error('Word export failed');
+      const page = document.createElement('div');
+      await window.docx.renderAsync(await res.blob(), page, page);
+      if(run === previewRun) previewBody.replaceChildren(page);
+    }
+  } catch(e){
+    console.error(e);
+    if(run === previewRun) message(s.failed);
+  }
+}
+
+function closePreview(){
+  previewRun++;
+  previewBackdrop.classList.remove('open');
+  document.body.style.overflow = '';
+  previewBody.replaceChildren();
+  if(previewUrl){ URL.revokeObjectURL(previewUrl); previewUrl = null; }
+}
+
+document.getElementById('previewPdfBtn').addEventListener('click',  () => openPreview('pdf'));
+document.getElementById('previewDocxBtn').addEventListener('click', () => openPreview('docx'));
+document.getElementById('previewClose').addEventListener('click', closePreview);
+previewBackdrop.addEventListener('click', e => { if(e.target === previewBackdrop) closePreview(); });
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && previewBackdrop.classList.contains('open')) closePreview();
+});
+
 // ── Word doc export ───────────────────────────────────────────────────────
 document.getElementById('downloadDocxBtn').addEventListener('click', async () => {
   if(!lastResultData) return;
@@ -3140,7 +3273,8 @@ downloadPdfBtn.addEventListener('click', () => {
   generateBeautifulPdf(lastResultData);
 });
 
-function generateBeautifulPdf(data){
+// Saves the PDF, or returns it as a Blob with { asBlob:true } (preview)
+function generateBeautifulPdf(data, { asBlob = false } = {}){
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4' });
 
@@ -3430,6 +3564,7 @@ function generateBeautifulPdf(data){
   }
 
   // ── Save ─────────────────────────────────────────────────────────────
+  if(asBlob) return doc.output('blob');
   const safe = bookName.replace(/[^a-z0-9_\-\s]/gi,'_').trim() || 'bookbrief';
   doc.save(`${safe}_summary.pdf`);
 }
