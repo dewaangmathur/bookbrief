@@ -3276,12 +3276,13 @@ downloadPdfBtn.addEventListener('click', () => {
 });
 
 // jsPDF's built-in fonts only know Western European letters: "ć" or "Ł" come
-// out as wrong characters. Gelasio (free, same letter widths as Georgia) covers
-// all Latin-script languages and matches the Word export.
+// out as wrong characters. BookBrief Serif (Gelasio, a free Georgia lookalike,
+// plus Greek, Cyrillic and symbols from Noto) matches the Word export.
+// Rebuild it with tools/build_pdf_fonts.py.
 const PDF_FONT_FILES = {
-  normal: 'fonts/Gelasio-Regular.ttf',
-  bold:   'fonts/Gelasio-Bold.ttf',
-  italic: 'fonts/Gelasio-Italic.ttf',
+  normal: 'fonts/BookBriefSerif-Regular.ttf',
+  bold:   'fonts/BookBriefSerif-Bold.ttf',
+  italic: 'fonts/BookBriefSerif-Italic.ttf',
 };
 let pdfFontsPromise = null;
 function loadPdfFonts(){
@@ -3308,7 +3309,7 @@ async function generateBeautifulPdf(data, { asBlob = false } = {}){
   let fonts = [];
   try{ fonts = await loadPdfFonts(); }
   catch(e){ console.warn('PDF font not available, using Times', e); }
-  const pdfFont = fonts.length ? 'Gelasio' : 'times';
+  const pdfFont = fonts.length ? 'BookBriefSerif' : 'times';
   data = {
     ...data,
     filename: cleanPdfText(data.filename),
@@ -3324,7 +3325,7 @@ async function generateBeautifulPdf(data, { asBlob = false } = {}){
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4', compress:true });
   for(const f of fonts){
     doc.addFileToVFS(f.file, f.base64);
-    doc.addFont(f.file, 'Gelasio', f.style);
+    doc.addFont(f.file, 'BookBriefSerif', f.style);
   }
 
   // ── Palette — clean black on white, professor-friendly ───────────────
