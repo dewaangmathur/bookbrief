@@ -2952,6 +2952,35 @@ document.getElementById('downloadDocxBtn').addEventListener('click', async () =>
   }, {passive:true});
 })();
 
+// Split a summary into plain paragraphs. The model sometimes answers with
+// Markdown (#, **), which would otherwise show up as stray symbols.
+// Keep in sync with summary_blocks() in backend/app.py.
+function summaryBlocks(summary, title){
+  const strip  = t => t.replace(/\*\*|__/g, '').trim();
+  const blocks = [];
+  let para = [];
+  const flush = () => {
+    const text = strip(para.join('\n'));
+    if(text) blocks.push({ text, heading:false });
+    para = [];
+  };
+  for(const line of (summary || '').split(/\r?\n/)){
+    const h = line.match(/^\s*#{1,6}\s+(.+)$/);
+    if(h){
+      flush();
+      const text = strip(h[1]);
+      // skip a heading that only repeats the chapter title
+      if(text && text !== (title || '').trim()) blocks.push({ text, heading:true });
+    } else if(!line.trim()){
+      flush();
+    } else {
+      para.push(line.trim());
+    }
+  }
+  flush();
+  return blocks;
+}
+
 // ── PDF export ────────────────────────────────────────────────────────────
 downloadPdfBtn.addEventListener('click', () => {
   if(!lastResultData){ return; }
@@ -3187,21 +3216,27 @@ function generateBeautifulPdf(data){
     cy += 7;
 
     // ── Body paragraphs ─────────────────────────────────────────────
-    sf('normal', 12, BLACK);
-
-    for(const para of (ch.summary || '').split(/\n\n+/)){
-      if(!para.trim()) continue;
-      const lines = doc.splitTextToSize(para.trim(), TW);
-
-      if(cy + lines.length * lineH > FOOTER_Y){
-        footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
-        newPage();
-        cy = 20;
-        sf('normal', 10, BLACK);
+    // Always 12pt. Drawn line by line so a paragraph can continue on the
+    // next page; the font is set again after each page break because the
+    // footer changes it.
+    for(const block of summaryBlocks(ch.summary, ch.title)){
+      const style = block.heading ? 'bold' : 'normal';
+      sf(style, 12, BLACK);
+      const lines = doc.splitTextToSize(block.text, TW);
+      // a sub-heading must keep at least two lines of text below it
+      let room = block.heading ? lines.length + 2 : 1;
+      for(const line of lines){
+        if(cy + (room - 1) * lineH > FOOTER_Y){
+          footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
+          newPage();
+          cy = 20;
+          sf(style, 12, BLACK);
+        }
+        room = 1;
+        doc.text(line, ML, cy);
+        cy += lineH;
       }
-
-      doc.text(lines, ML, cy);
-      cy += lines.length * lineH + 3;
+      cy += 3;
     }
   }
 
