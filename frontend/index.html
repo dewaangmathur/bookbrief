@@ -3126,7 +3126,9 @@ async function openPreview(kind){
 
   try{
     if(kind === 'pdf'){
-      previewUrl = URL.createObjectURL(generateBeautifulPdf(data, { asBlob:true }));
+      const blob = await generateBeautifulPdf(data, { asBlob:true });
+      if(run !== previewRun) return; // closed while loading
+      previewUrl = URL.createObjectURL(blob);
       const frame = document.createElement('iframe');
       frame.title = s.pdf;
       frame.src   = previewUrl;
@@ -3273,10 +3275,57 @@ downloadPdfBtn.addEventListener('click', () => {
   generateBeautifulPdf(lastResultData);
 });
 
+// jsPDF's built-in fonts only know Western European letters: "ć" or "Ł" come
+// out as wrong characters. Gelasio (free, same letter widths as Georgia) covers
+// all Latin-script languages and matches the Word export.
+const PDF_FONT_FILES = {
+  normal: 'fonts/Gelasio-Regular.ttf',
+  bold:   'fonts/Gelasio-Bold.ttf',
+  italic: 'fonts/Gelasio-Italic.ttf',
+};
+let pdfFontsPromise = null;
+function loadPdfFonts(){
+  pdfFontsPromise ||= Promise.all(Object.entries(PDF_FONT_FILES).map(async ([style, path]) => {
+    const res = await fetch(`${API}/${path}`);
+    if(!res.ok) throw new Error(`Could not load ${path}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let binary = '';
+    for(let i = 0; i < bytes.length; i += 0x8000){
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return { style, file: path.split('/').pop(), base64: btoa(binary) };
+  })).catch(e => { pdfFontsPromise = null; throw e; }); // try again next time
+  return pdfFontsPromise;
+}
+
+// Joins split accents (u + ¨ → ü) and drops invisible characters
+function cleanPdfText(text){
+  return (text || '').normalize('NFC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
+}
+
 // Saves the PDF, or returns it as a Blob with { asBlob:true } (preview)
-function generateBeautifulPdf(data, { asBlob = false } = {}){
+async function generateBeautifulPdf(data, { asBlob = false } = {}){
+  let fonts = [];
+  try{ fonts = await loadPdfFonts(); }
+  catch(e){ console.warn('PDF font not available, using Times', e); }
+  const pdfFont = fonts.length ? 'Gelasio' : 'times';
+  data = {
+    ...data,
+    filename: cleanPdfText(data.filename),
+    chapters: data.chapters.map(c => ({
+      ...c,
+      title:   cleanPdfText(c.title),
+      part:    c.part ? cleanPdfText(c.part) : c.part,
+      summary: cleanPdfText(c.summary),
+    })),
+  };
+
   const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4' });
+  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4', compress:true });
+  for(const f of fonts){
+    doc.addFileToVFS(f.file, f.base64);
+    doc.addFont(f.file, 'Gelasio', f.style);
+  }
 
   // ── Palette — clean black on white, professor-friendly ───────────────
   const W  = 210, H = 297;
@@ -3296,8 +3345,7 @@ function generateBeautifulPdf(data, { asBlob = false } = {}){
 
   // ── Helpers ──────────────────────────────────────────────────────────
   function sf(style, size, col){
-    // times = Times New Roman equivalent, closest to Georgia in jsPDF built-ins
-    doc.setFont('times', style || 'normal');
+    doc.setFont(pdfFont, style || 'normal');
     doc.setFontSize(size || 12);
     doc.setTextColor(...(col || BLACK));
   }
