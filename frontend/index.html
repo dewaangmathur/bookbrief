@@ -900,6 +900,12 @@
     border-bottom:1px solid var(--rule);
   }
   tr.part-row:first-child td{padding-top:6px;}
+  /* Chapter selection */
+  table.toc .toc-check{ width:30px; padding-right:0; }
+  .toc-check input{ width:16px; height:16px; accent-color:var(--gold); cursor:pointer; display:block; }
+  #tocBody label{ cursor:pointer; }
+  #tocBody tr.excluded td:not(.toc-check){ opacity:.42; }
+  #tocBody tr.excluded label{ text-decoration:line-through; }
   .toc-bar{
     height:5px; background:var(--paper-2); border-radius:3px;
     overflow:hidden; width:100%; max-width:160px;
@@ -1023,6 +1029,27 @@
     font-size:12px;
   }
   .btn-pdf svg{flex-shrink:0;}
+
+  /* Export preview */
+  .preview-modal{
+    max-width:920px; height:90vh; padding:16px;
+    display:flex; flex-direction:column; gap:12px; overflow:hidden;
+  }
+  .preview-head{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .modal .preview-head h3{ margin:0; }
+  .preview-actions{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .preview-actions button{ padding:9px 14px; font-size:11px; }
+  .preview-actions a{ font-family:'JetBrains Mono', monospace; font-size:11px; color:var(--gold); }
+  #previewBody{ flex:1; min-height:0; overflow:auto; background:#8a8a8a; border-radius:var(--radius-sm); }
+  #previewBody iframe{ width:100%; height:100%; border:0; display:block; }
+  #previewBody .preview-msg{ color:#fff; text-align:center; padding:60px 20px; }
+  /* Word pages stay white paper with black text, also in dark mode */
+  #previewBody .docx-wrapper{ background:transparent; padding:16px; }
+  #previewBody .docx-wrapper > section.docx{ color:#000; max-width:100%; }
+  @media(max-width:700px){
+    #previewBody .docx-wrapper{ padding:6px; }
+    #previewBody .docx-wrapper > section.docx{ padding:24px 18px !important; width:100% !important; }
+  }
 
   footer{
     text-align:center;
@@ -1159,9 +1186,13 @@
     <h2><span class="num">2</span> Table of contents</h2>
     <div id="tocMeta" class="hint" style="margin-bottom:10px;"></div>
     <table class="toc" id="tocTable">
-      <thead><tr><th>Chapter</th><th>Pages</th><th></th></tr></thead>
+      <thead><tr>
+        <th class="toc-check"><input type="checkbox" id="tocCheckAll" checked aria-label="All chapters" /></th>
+        <th>Chapter</th><th>Pages</th><th></th>
+      </tr></thead>
       <tbody id="tocBody"></tbody>
     </table>
+    <div id="tocSelected" class="hint" style="margin-top:10px;" aria-live="polite"></div>
 
     <!-- Model selector chip -->
     <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--rule); display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
@@ -1237,6 +1268,8 @@
           <button class="secondary" id="startOverBtn" onclick="openStartOver()" style="font-size:11px; padding:9px 14px; border-color:var(--rule);">
             ↺ <span id="startOverLabel">New book</span>
           </button>
+          <button class="secondary btn-pdf" id="previewPdfBtn" style="border-color:var(--rule);">Preview PDF</button>
+          <button class="secondary btn-pdf" id="previewDocxBtn" style="border-color:var(--rule);">Preview Word</button>
           <button class="gold btn-pdf" id="downloadPdfBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             PDF
@@ -1273,6 +1306,18 @@
   <footer id="footerEl">BookBrief · gpt-4o-mini · Made with ☕</footer>
 </div>
 
+<!-- ── Remove chapter modal ──────────────────────────────────────────── -->
+<div class="modal-backdrop" id="removeChBackdrop">
+  <div class="modal" style="max-width:420px;" role="dialog" aria-modal="true" aria-labelledby="removeChTitle">
+    <h3 id="removeChTitle"></h3>
+    <p id="removeChBody" style="font-size:15px; line-height:1.6; margin-bottom:20px; overflow-wrap:anywhere;"></p>
+    <div class="modal-row">
+      <button class="secondary" id="removeChCancel"></button>
+      <button id="removeChOk"></button>
+    </div>
+  </div>
+</div>
+
 <!-- ── Start Over modal ──────────────────────────────────────────────── -->
 <div class="modal-backdrop" id="startOverBackdrop" onclick="handleStartOverBackdrop(event)">
   <div class="modal" style="max-width:420px;">
@@ -1302,6 +1347,21 @@
         ↺ <span id="startOverConfirmLabel">Start fresh</span>
       </button>
     </div>
+  </div>
+</div>
+
+<!-- ── Export preview modal ──────────────────────────────────────────── -->
+<div class="modal-backdrop" id="previewBackdrop">
+  <div class="modal preview-modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+    <div class="preview-head">
+      <h3 id="previewTitle"></h3>
+      <div class="preview-actions">
+        <a id="previewNewTab" target="_blank" rel="noopener"></a>
+        <button class="gold" id="previewDownload"></button>
+        <button class="secondary" id="previewClose"></button>
+      </div>
+    </div>
+    <div id="previewBody"></div>
   </div>
 </div>
 
@@ -1713,6 +1773,110 @@ dropZone.addEventListener('drop', e => {
   }
 });
 
+// ── Chapter selection ─────────────────────────────────────────────────────
+// chapterIncluded[i] says whether currentChapters[i] goes into the summary.
+let chapterIncluded = [];
+const tocCheckAll = document.getElementById('tocCheckAll');
+
+const SELECT_STRINGS = {
+  en: {
+    title:  'Remove from summary?',
+    one:    t => `“${t}” will not be part of the summary.`,
+    part:   (t, n) => `“${t}” and its ${n} selected chapter${n === 1 ? '' : 's'} will not be part of the summary.`,
+    all:    n => `All ${n} selected chapters will be removed. You can then tick only the ones you want.`,
+    ok:     'Yes, remove',
+    cancel: 'Keep it',
+    count:  (n, total) => `${n} of ${total} chapters will be summarized`,
+    none:   'Select at least one chapter to summarize.',
+  },
+  de: {
+    title:  'Aus der Zusammenfassung entfernen?',
+    one:    t => `„${t}“ wird nicht in die Zusammenfassung aufgenommen.`,
+    part:   (t, n) => `„${t}“ und ${n === 1 ? 'das ausgewählte Kapitel' : `die ${n} ausgewählten Kapitel`} darin werden nicht in die Zusammenfassung aufgenommen.`,
+    all:    n => `Alle ${n} ausgewählten Kapitel werden entfernt. Danach kannst du nur die gewünschten auswählen.`,
+    ok:     'Ja, entfernen',
+    cancel: 'Behalten',
+    count:  (n, total) => `${n} von ${total} Kapiteln werden zusammengefasst`,
+    none:   'Wähle mindestens ein Kapitel aus.',
+  },
+};
+function selectStrings(){ return SELECT_STRINGS[currentLang] || SELECT_STRINGS.en; }
+
+// Shows the confirmation box; resolves to true only on "Yes, remove"
+function confirmRemove(message){
+  const s        = selectStrings();
+  const backdrop = document.getElementById('removeChBackdrop');
+  const ok       = document.getElementById('removeChOk');
+  const cancel   = document.getElementById('removeChCancel');
+  setText('removeChTitle', s.title);
+  setText('removeChBody',  message);
+  ok.textContent     = s.ok;
+  cancel.textContent = s.cancel;
+  const before = document.activeElement;
+  backdrop.classList.add('open');
+  cancel.focus();
+  return new Promise(resolve => {
+    function done(answer){
+      backdrop.classList.remove('open');
+      ok.onclick = cancel.onclick = backdrop.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      if(before) before.focus();
+      resolve(answer);
+    }
+    function onKey(e){ if(e.key === 'Escape') done(false); }
+    ok.onclick       = () => done(true);
+    cancel.onclick   = () => done(false);
+    backdrop.onclick = e => { if(e.target === backdrop) done(false); };
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+function partIndexes(box){
+  return box.dataset.members.split(',').map(Number);
+}
+
+function refreshSelection(){
+  const s     = selectStrings();
+  const total = chapterIncluded.length;
+  const count = chapterIncluded.filter(Boolean).length;
+  const paint = (box, members) => {
+    const on = members.filter(i => chapterIncluded[i]).length;
+    box.checked       = on === members.length;
+    box.indeterminate = on > 0 && on < members.length;
+  };
+  tocBody.querySelectorAll('input[data-idx]').forEach(box => {
+    box.checked = chapterIncluded[+box.dataset.idx];
+    box.closest('tr').classList.toggle('excluded', !box.checked);
+  });
+  tocBody.querySelectorAll('input[data-members]').forEach(box => paint(box, partIndexes(box)));
+  paint(tocCheckAll, chapterIncluded.map((_, i) => i));
+  setText('tocSelected', !total ? '' : count ? s.count(count, total) : s.none);
+  summarizeBtn.disabled = count === 0;
+}
+
+// Ticking adds straight away; unticking asks first
+async function setIncluded(members, include, message){
+  if(!include && !(await confirmRemove(message))){ refreshSelection(); return; }
+  members.forEach(i => { chapterIncluded[i] = include; });
+  refreshSelection();
+}
+
+tocBody.addEventListener('change', e => {
+  const box = e.target, s = selectStrings();
+  if(box.dataset.idx !== undefined){
+    const i = +box.dataset.idx;
+    setIncluded([i], box.checked, s.one(currentChapters[i].title));
+  } else if(box.dataset.members){
+    const members = partIndexes(box);
+    const on = members.filter(i => chapterIncluded[i]).length;
+    setIncluded(members, box.checked, s.part(currentChapters[members[0]].part || 'Unsectioned', on));
+  }
+});
+tocCheckAll.addEventListener('change', () => {
+  const on = chapterIncluded.filter(Boolean).length;
+  setIncluded(chapterIncluded.map((_, i) => i), tocCheckAll.checked, selectStrings().all(on));
+});
+
 async function loadToc(filename){
   clearErr();
   currentFilename = filename;
@@ -1720,7 +1884,9 @@ async function loadToc(filename){
   tocPanel.style.display = 'block';
   tocMeta.textContent = 'Detecting chapters…';
   tocBody.innerHTML = '';
-  summarizeBtn.disabled = true;
+  currentChapters = null;
+  chapterIncluded = [];
+  refreshSelection();
   lockDropZone();
   showWaitSnake('Detecting chapters — LLM is reading your book\'s table of contents…');
   try{
@@ -1733,6 +1899,7 @@ async function loadToc(filename){
     if(!res.ok) throw new Error(data.error || 'Failed to detect chapters');
     // cache for summarize — avoids re-running chapter detection
     currentChapters = data.chapters;
+    chapterIncluded = data.chapters.map(() => true); // everything selected by default
     currentDetectionMethod = data.detection_method;
     addRecentBook(filename, data.total_pages); // update with real page count
     const maxPages = Math.max(...data.chapters.map(c => c.pages));
@@ -1741,21 +1908,27 @@ async function loadToc(filename){
     const hasParts = data.chapters.some(c => c.part);
     let rows = '';
     let lastPart = undefined;
-    for (const c of data.chapters) {
+    for (const [i, c] of data.chapters.entries()) {
       const part = c.part || null;
       if (hasParts && part !== lastPart) {
-        rows += `<tr class="part-row"><td colspan="3">${part ? escapeHtml(part) : 'Unsectioned'}</td></tr>`;
+        const members = [];
+        for (let j = i; j < data.chapters.length && (data.chapters[j].part || null) === part; j++) members.push(j);
+        rows += `<tr class="part-row">
+          <td class="toc-check"><input type="checkbox" id="tocPart-${i}" data-members="${members.join(',')}" checked /></td>
+          <td colspan="3"><label for="tocPart-${i}">${part ? escapeHtml(part) : 'Unsectioned'}</label></td>
+        </tr>`;
         lastPart = part;
       }
       rows += `
         <tr>
-          <td>${escapeHtml(c.title)}</td>
+          <td class="toc-check"><input type="checkbox" id="tocCh-${i}" data-idx="${i}" checked /></td>
+          <td><label for="tocCh-${i}">${escapeHtml(c.title)}</label></td>
           <td><span class="pages-num">${c.pages}p</span></td>
           <td><div class="toc-bar"><div class="toc-bar-fill" style="width:${(c.pages/maxPages*100).toFixed(0)}%"></div></div></td>
         </tr>`;
     }
     tocBody.innerHTML = rows;
-    summarizeBtn.disabled = false;
+    refreshSelection();
     // drop zone stays locked — user must Start Over to upload new PDF
   }catch(e){
     showErr(cleanApiError(e.message));
@@ -1769,6 +1942,8 @@ async function loadToc(filename){
 
 summarizeBtn.addEventListener('click', async () => {
   if(!currentFilename) return;
+  // an empty list would make the server summarize the whole book
+  if(currentChapters && !chapterIncluded.some(Boolean)){ showErr(selectStrings().none); return; }
   if(!getApiKey()){ showErr('Add your OpenAI API key above first.'); return; }
   clearErr();
   summarizeStatus.classList.add('active');
@@ -1788,7 +1963,8 @@ summarizeBtn.addEventListener('click', async () => {
         words_per_page: parseInt(wppSlider.value),
         max_words: parseInt(maxWordsSlider.value),
         model: activeModel.id,
-        chapters: currentChapters,
+        // null when detection failed — the server then detects chapters itself
+        chapters: currentChapters && currentChapters.filter((_, i) => chapterIncluded[i]),
         detection_method: currentDetectionMethod,
         summary_language: document.querySelector('input[name="summLang"]:checked')?.value || 'en',
       })
@@ -2506,6 +2682,10 @@ function applyLang(lang){
   if(pdfBtn){  const svg=pdfBtn.querySelector('svg');  pdfBtn.textContent=s.downloadPdf;  if(svg) pdfBtn.prepend(svg); }
   if(wordBtn){ const svg=wordBtn.querySelector('svg'); wordBtn.textContent=s.downloadWord; if(svg) wordBtn.prepend(svg); }
 
+  // preview buttons
+  setText('previewPdfBtn',  lang === 'de' ? 'PDF-Vorschau'  : 'Preview PDF');
+  setText('previewDocxBtn', lang === 'de' ? 'Word-Vorschau' : 'Preview Word');
+
   // model modal
   setText('chooseModelTitle',  s.chooseModelTitle);
   setText('modelNextBtn',      s.modelNextBtn);
@@ -2551,6 +2731,9 @@ function applyLang(lang){
 
   // step 1 heading
   setText('step1Label', s.step1);
+
+  // chapter selection line
+  if(chapterIncluded.length) refreshSelection();
 
   // start over button labels
   setText('startOverLabel',    currentLang === 'de' ? 'Neues Buch' : 'New book');
@@ -2897,6 +3080,99 @@ function confirmSwitch(){
 
 })();
 
+// ── Export preview ────────────────────────────────────────────────────────
+// Shows the same file the download buttons produce, without saving it.
+const PREVIEW_STRINGS = {
+  en: { pdf:'PDF preview', docx:'Word preview', download:'Download', close:'Close', newTab:'Open in new tab ↗',
+        loading:'Preparing preview…', failed:'The preview could not be loaded. You can still download the file.' },
+  de: { pdf:'PDF-Vorschau', docx:'Word-Vorschau', download:'Herunterladen', close:'Schließen', newTab:'In neuem Tab öffnen ↗',
+        loading:'Vorschau wird erstellt…', failed:'Die Vorschau konnte nicht geladen werden. Du kannst die Datei trotzdem herunterladen.' },
+};
+const previewBackdrop = document.getElementById('previewBackdrop');
+const previewBody     = document.getElementById('previewBody');
+let previewUrl = null;
+let previewRun = 0; // ignores a slow preview that finishes after it was closed
+
+const loadedScripts = {};
+function loadScript(src){
+  return loadedScripts[src] ||= new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => { delete loadedScripts[src]; el.remove(); reject(new Error('Could not load ' + src)); };
+    document.head.appendChild(el);
+  });
+}
+
+async function openPreview(kind){
+  if(!lastResultData) return;
+  closePreview();
+  const run    = previewRun;
+  const data   = lastResultData;
+  const s      = PREVIEW_STRINGS[currentLang] || PREVIEW_STRINGS.en;
+  const newTab = document.getElementById('previewNewTab');
+  setText('previewTitle',    s[kind]);
+  setText('previewDownload', s.download);
+  setText('previewClose',    s.close);
+  newTab.textContent   = s.newTab;
+  newTab.style.display = 'none';
+  document.getElementById('previewDownload').onclick = () =>
+    document.getElementById(kind === 'pdf' ? 'downloadPdfBtn' : 'downloadDocxBtn').click();
+  const message = txt => { previewBody.innerHTML = `<div class="preview-msg">${escapeHtml(txt)}</div>`; };
+  message(s.loading);
+  previewBackdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  document.getElementById('previewClose').focus();
+
+  try{
+    if(kind === 'pdf'){
+      const blob = await generateBeautifulPdf(data, { asBlob:true });
+      if(run !== previewRun) return; // closed while loading
+      previewUrl = URL.createObjectURL(blob);
+      const frame = document.createElement('iframe');
+      frame.title = s.pdf;
+      frame.src   = previewUrl;
+      previewBody.replaceChildren(frame);
+      // some phones cannot show a PDF inside a page
+      newTab.href = previewUrl;
+      newTab.style.display = '';
+    } else {
+      const [res] = await Promise.all([
+        fetch(`${API}/api/export/docx`, {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ data })
+        }),
+        loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js')
+          .then(() => loadScript('https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js')),
+      ]);
+      if(!res.ok) throw new Error('Word export failed');
+      const page = document.createElement('div');
+      await window.docx.renderAsync(await res.blob(), page, page);
+      if(run === previewRun) previewBody.replaceChildren(page);
+    }
+  } catch(e){
+    console.error(e);
+    if(run === previewRun) message(s.failed);
+  }
+}
+
+function closePreview(){
+  previewRun++;
+  previewBackdrop.classList.remove('open');
+  document.body.style.overflow = '';
+  previewBody.replaceChildren();
+  if(previewUrl){ URL.revokeObjectURL(previewUrl); previewUrl = null; }
+}
+
+document.getElementById('previewPdfBtn').addEventListener('click',  () => openPreview('pdf'));
+document.getElementById('previewDocxBtn').addEventListener('click', () => openPreview('docx'));
+document.getElementById('previewClose').addEventListener('click', closePreview);
+previewBackdrop.addEventListener('click', e => { if(e.target === previewBackdrop) closePreview(); });
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && previewBackdrop.classList.contains('open')) closePreview();
+});
+
 // ── Word doc export ───────────────────────────────────────────────────────
 document.getElementById('downloadDocxBtn').addEventListener('click', async () => {
   if(!lastResultData) return;
@@ -2952,15 +3228,105 @@ document.getElementById('downloadDocxBtn').addEventListener('click', async () =>
   }, {passive:true});
 })();
 
+// Split a summary into plain paragraphs. The model sometimes answers with
+// Markdown (#, **), which would otherwise show up as stray symbols.
+// Keep in sync with summary_blocks() in backend/app.py.
+function summaryBlocks(summary, title){
+  const strip  = t => t.replace(/\*\*|__/g, '').trim();
+  const blocks = [];
+  let para = [];
+  const flush = () => {
+    const text = strip(para.join('\n'));
+    if(text) blocks.push({ text, heading:false });
+    para = [];
+  };
+  for(const line of (summary || '').split(/\r?\n/)){
+    const h = line.match(/^\s*#{1,6}\s+(.+)$/);
+    if(h){
+      flush();
+      const text = strip(h[1]);
+      // skip a heading that only repeats the chapter title
+      if(text && text !== (title || '').trim()) blocks.push({ text, heading:true });
+    } else if(!line.trim()){
+      flush();
+    } else {
+      para.push(line.trim());
+    }
+  }
+  flush();
+  return blocks;
+}
+
+// 'book ref: pages 41–60' for one chapter, or for a run of chapters.
+// Keep in sync with book_ref() in backend/app.py.
+function bookRef(first, last = first){
+  if(!first.book_start || !last.book_end) return '';
+  // one end is a printed number, the other a PDF position
+  if(first.book_pages_kind !== last.book_pages_kind) return '';
+  const prefix = first.book_pages_kind === 'pdf' ? 'PDF ' : '';
+  return first.book_start === last.book_end
+    ? `book ref: ${prefix}page ${first.book_start}`
+    : `book ref: ${prefix}pages ${first.book_start}–${last.book_end}`;
+}
+
 // ── PDF export ────────────────────────────────────────────────────────────
 downloadPdfBtn.addEventListener('click', () => {
   if(!lastResultData){ return; }
   generateBeautifulPdf(lastResultData);
 });
 
-function generateBeautifulPdf(data){
+// jsPDF's built-in fonts only know Western European letters: "ć" or "Ł" come
+// out as wrong characters. BookBrief Serif (Gelasio, a free Georgia lookalike,
+// plus Greek, Cyrillic and symbols from Noto) matches the Word export.
+// Rebuild it with tools/build_pdf_fonts.py.
+const PDF_FONT_FILES = {
+  normal: 'fonts/BookBriefSerif-Regular.ttf',
+  bold:   'fonts/BookBriefSerif-Bold.ttf',
+  italic: 'fonts/BookBriefSerif-Italic.ttf',
+};
+let pdfFontsPromise = null;
+function loadPdfFonts(){
+  pdfFontsPromise ||= Promise.all(Object.entries(PDF_FONT_FILES).map(async ([style, path]) => {
+    const res = await fetch(`${API}/${path}`);
+    if(!res.ok) throw new Error(`Could not load ${path}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let binary = '';
+    for(let i = 0; i < bytes.length; i += 0x8000){
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return { style, file: path.split('/').pop(), base64: btoa(binary) };
+  })).catch(e => { pdfFontsPromise = null; throw e; }); // try again next time
+  return pdfFontsPromise;
+}
+
+// Joins split accents (u + ¨ → ü) and drops invisible characters
+function cleanPdfText(text){
+  return (text || '').normalize('NFC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
+}
+
+// Saves the PDF, or returns it as a Blob with { asBlob:true } (preview)
+async function generateBeautifulPdf(data, { asBlob = false } = {}){
+  let fonts = [];
+  try{ fonts = await loadPdfFonts(); }
+  catch(e){ console.warn('PDF font not available, using Times', e); }
+  const pdfFont = fonts.length ? 'BookBriefSerif' : 'times';
+  data = {
+    ...data,
+    filename: cleanPdfText(data.filename),
+    chapters: data.chapters.map(c => ({
+      ...c,
+      title:   cleanPdfText(c.title),
+      part:    c.part ? cleanPdfText(c.part) : c.part,
+      summary: cleanPdfText(c.summary),
+    })),
+  };
+
   const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4' });
+  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4', compress:true });
+  for(const f of fonts){
+    doc.addFileToVFS(f.file, f.base64);
+    doc.addFont(f.file, 'BookBriefSerif', f.style);
+  }
 
   // ── Palette — clean black on white, professor-friendly ───────────────
   const W  = 210, H = 297;
@@ -2980,8 +3346,7 @@ function generateBeautifulPdf(data){
 
   // ── Helpers ──────────────────────────────────────────────────────────
   function sf(style, size, col){
-    // times = Times New Roman equivalent, closest to Georgia in jsPDF built-ins
-    doc.setFont('times', style || 'normal');
+    doc.setFont(pdfFont, style || 'normal');
     doc.setFontSize(size || 12);
     doc.setTextColor(...(col || BLACK));
   }
@@ -3005,6 +3370,12 @@ function generateBeautifulPdf(data){
   }
 
   const bookName = (data.filename || 'Book Summary').replace(/\.pdf$/i, '');
+  // Footer uses the full line width before the name is ever shortened
+  function footerName(){
+    sf('normal', 8, MGREY);
+    const fit = doc.splitTextToSize(bookName, TW - 15);
+    return fit.length > 1 ? fit[0] + '…' : bookName;
+  }
   const now      = new Date();
   const dateStr  = now.toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
 
@@ -3026,13 +3397,9 @@ function generateBeautifulPdf(data){
   rule(ty + 4, RULE);
 
   // stats table
-  const s = data.stats;
   const statItems = [
     ['Chapters',   String(data.chapters.length)],
     ['Total pages',String(data.total_pages)],
-    ['Model',      s.model || 'gpt-4o-mini'],
-    ['Total cost', '$' + s.total_cost_usd.toFixed(4)],
-    ['Time',       s.total_time_seconds + 's'],
     ['Generated',  dateStr],
   ];
   let sy = ty + 14;
@@ -3068,9 +3435,22 @@ function generateBeautifulPdf(data){
   let lastPart    = undefined;
   let chIdx       = 0;
 
+  const tocLineH  = 5;   // spacing between wrapped lines of one entry
+  const tocTitleW = TW - 28;
+
   for(const ch of data.chapters){
-    // overflow to next ToC page
-    if(tocY > H - 20){
+    // Long titles wrap onto extra lines — they are never cut off
+    sf('normal', 11, BLACK);
+    const titleLines = doc.splitTextToSize(ch.title || '', tocTitleW);
+    sf('bold', 9, MGREY);
+    const startsPart = hasParts && ch.part !== lastPart;
+    const partLines  = startsPart
+      ? doc.splitTextToSize((ch.part || 'Other').toUpperCase(), TW) : [];
+
+    // overflow to next ToC page (keeps a part heading with its first entry)
+    const needed = (startsPart ? partLines.length * 4 + 8 : 0)
+                 + (titleLines.length - 1) * tocLineH;
+    if(tocY + needed > H - 20){
       footer('Contents');
       newPage();
       tocCurPage = pageNum;
@@ -3080,32 +3460,28 @@ function generateBeautifulPdf(data){
     }
 
     // part heading
-    if(hasParts && ch.part !== lastPart){
+    if(startsPart){
       lastPart = ch.part;
       if(tocY > 32) tocY += 3;
       sf('bold', 9, MGREY);
-      doc.text((ch.part || 'Other').toUpperCase(), ML, tocY);
-      tocY += 5;
+      partLines.forEach((l, i) => doc.text(l, ML, tocY + i * 4));
+      tocY += (partLines.length - 1) * 4 + 5;
       rule(tocY - 1, RULE);
       tocY += 4;
     }
 
-    const rowH = 7.5;
+    const rowH   = 7.5;
+    const rowTop = tocY - 6;
+    const tocIndent = ch.part ? 6 : 0;
 
-    // number
-    sf('bold', 9, MGREY);
-    doc.text(String(chIdx + 1).padStart(2,'0'), ML, tocY);
-
-    // title — truncate to fit
+    // title — wrapped; the leader and page number sit on its last line
     sf('normal', 11, BLACK);
-    const maxW   = TW - 28;
-    const full   = ch.title || '';
-    const fitted = doc.splitTextToSize(full, maxW)[0];
-    doc.text(fitted + (fitted.length < full.length ? '…' : ''), ML + 10, tocY);
+    titleLines.forEach((l, i) => doc.text(l, ML + tocIndent, tocY + i * tocLineH));
+    const usedW = doc.getTextWidth(titleLines[titleLines.length - 1] || '') + tocIndent;
+    tocY += (titleLines.length - 1) * tocLineH;
 
     // dotted leader
     sf('normal', 8, [180,180,180]);
-    const usedW     = doc.getTextWidth(fitted) + 10;
     const dotsStart = ML + usedW + 2;
     const dotsEnd   = W - MR - 16;
     if(dotsEnd > dotsStart + 4){
@@ -3119,7 +3495,7 @@ function generateBeautifulPdf(data){
 
     // store for back-fill
     tocEntries.push({ chapterIdx: chIdx, pdfPage: tocCurPage,
-                      x: ML, y: tocY - 6, w: TW, h: rowH });
+                      x: ML, y: rowTop, w: TW, h: tocY - 6 + rowH - rowTop });
 
     tocY += rowH;
     chIdx++;
@@ -3141,72 +3517,82 @@ function generateBeautifulPdf(data){
   for(let ci = 0; ci < data.chapters.length; ci++){
     const ch = data.chapters[ci];
 
+    const startsPart = ch.part && (ci === 0 || data.chapters[ci - 1].part !== ch.part);
+
+    // ── Measure the headings first so they always fit in full ────────
+    sf('bold', 16, BLACK);
+    const partHead = startsPart ? doc.splitTextToSize(ch.part, TW) : [];
+    sf('bold', 14, BLACK);
+    const chHead = doc.splitTextToSize(ch.title || '', TW);
+    const headH  = (startsPart ? partHead.length * 7 + 6 : 0) + chHead.length * 6.2 + 8;
+
     // ── Spacing / page break between chapters ────────────────────────
     if(ci > 0){
-      cy += 8;
-      if(cy + MIN_CH_SPACE > FOOTER_Y){
-        // not enough room — move to next page
-        footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
+      cy += startsPart ? 10 : 7;
+      // keep the heading together with its first lines of text
+      if(cy + Math.max(headH + lineH * 3, MIN_CH_SPACE) > FOOTER_Y){
+        footer(footerName());
         newPage();
         cy = 20;
-      } else {
-        // draw a thin full-width divider
-        doc.setDrawColor(...BLACK);
-        doc.setLineWidth(0.4);
-        doc.line(ML, cy - 3, W - MR, cy - 3);
-        cy += 3;
       }
     }
 
     // ── Record destination page for ToC links ───────────────────────
     chapterPageMap[ci] = pageNum;
 
-    // ── Chapter heading ─────────────────────────────────────────────
-    // small chapter counter top-right
-    sf('normal', 9, MGREY);
-    doc.text(`${String(ci+1).padStart(2,'0')} / ${data.chapters.length}`, W - MR, cy, {align:'right'});
-
-    // part label
-    if(ch.part){
-      sf('normal', 7.5, MGREY);
-      doc.text(ch.part.toUpperCase(), ML, cy);
-      cy += 5.5;
+    // ── Part heading, once, above its first chapter ─────────────────
+    if(startsPart){
+      let last = ci;
+      while(data.chapters[last + 1]?.part === ch.part) last++;
+      sf('bold', 16, BLACK);
+      partHead.forEach(l => { doc.text(l, ML, cy); cy += 7; });
+      const ref = bookRef(ch, data.chapters[last]);
+      if(ref){
+        cy -= 1.5;
+        sf('italic', 9, MGREY);
+        doc.text(`(${ref})`, ML, cy);
+        cy += 7.5;
+      }
     }
 
-    // title — big and bold
-    sf('bold', 18, BLACK);
-    const hLines = doc.splitTextToSize(ch.title || '', TW - 18);
-    hLines.forEach(l => { doc.text(l, ML, cy); cy += 8; });
+    // ── Chapter heading ─────────────────────────────────────────────
+    sf('bold', 14, BLACK);
+    chHead.forEach(l => { doc.text(l, ML, cy); cy += 6.2; });
 
-    // meta line
-    sf('normal', 7.5, MGREY);
-    doc.text(`${ch.pages} pages · $${ch.cost_usd.toFixed(4)}`, ML, cy);
-    cy += 4;
-    doc.setDrawColor(...RULE); doc.setLineWidth(0.25);
-    doc.line(ML, cy, W - MR, cy);
+    // where to find it in the book
+    const ref = bookRef(ch);
+    cy -= 1;
+    sf('italic', 9, MGREY);
+    doc.text(`${ch.pages} page${ch.pages === 1 ? '' : 's'}${ref ? ` (${ref})` : ''}`, ML, cy);
     cy += 7;
 
     // ── Body paragraphs ─────────────────────────────────────────────
-    sf('normal', 12, BLACK);
-
-    for(const para of (ch.summary || '').split(/\n\n+/)){
-      if(!para.trim()) continue;
-      const lines = doc.splitTextToSize(para.trim(), TW);
-
-      if(cy + lines.length * lineH > FOOTER_Y){
-        footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
-        newPage();
-        cy = 20;
-        sf('normal', 10, BLACK);
+    // Always 12pt. Drawn line by line so a paragraph can continue on the
+    // next page; the font is set again after each page break because the
+    // footer changes it.
+    for(const block of summaryBlocks(ch.summary, ch.title)){
+      const style = block.heading ? 'bold' : 'normal';
+      sf(style, 12, BLACK);
+      const lines = doc.splitTextToSize(block.text, TW);
+      // a sub-heading must keep at least two lines of text below it
+      let room = block.heading ? lines.length + 2 : 1;
+      for(const line of lines){
+        if(cy + (room - 1) * lineH > FOOTER_Y){
+          footer(footerName());
+          newPage();
+          cy = 20;
+          sf(style, 12, BLACK);
+        }
+        room = 1;
+        doc.text(line, ML, cy);
+        cy += lineH;
       }
-
-      doc.text(lines, ML, cy);
-      cy += lines.length * lineH + 3;
+      cy += 3;
     }
   }
 
   // stamp footer on last content page
-  footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
+  footer(footerName());
 
   // ── Back-fill: ToC page numbers + clickable links ────────────────────
   // Uses per-entry pdfPage so multi-page ToCs are handled correctly
@@ -3218,7 +3604,7 @@ function generateBeautifulPdf(data){
 
     // erase placeholder and write real page number
     doc.setFillColor(...WHITE);
-    doc.rect(W - MR - 12, entry.y, 12, entry.h, 'F');
+    doc.rect(W - MR - 12, entry.y + entry.h - 7.5, 12, 7.5, 'F');
     sf('normal', 9, BLACK);
     doc.text(String(dest), W - MR, entry.y + entry.h - 1.5, {align:'right'});
 
@@ -3227,6 +3613,7 @@ function generateBeautifulPdf(data){
   }
 
   // ── Save ─────────────────────────────────────────────────────────────
+  if(asBlob) return doc.output('blob');
   const safe = bookName.replace(/[^a-z0-9_\-\s]/gi,'_').trim() || 'bookbrief';
   doc.save(`${safe}_summary.pdf`);
 }

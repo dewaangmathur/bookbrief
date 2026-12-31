@@ -1,0 +1,47 @@
+# Runs on every pull request and on every push to main / claudev1.
+# Render (Settings > Auto-Deploy > "After CI Checks Pass") deploys main only
+# when this workflow is green. Do not add a job here that waits for the
+# deploy: Render waits for all jobs, so both would wait forever.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, claudev1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - name: Install
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Tests
+        working-directory: backend
+        run: python -m pytest -q
+
+      - name: JavaScript syntax
+        run: python backend/tests/check_js.py
+
+      - name: Server starts with the production command
+        working-directory: backend
+        run: |
+          gunicorn app:app --timeout 900 --workers 2 --bind 127.0.0.1:8000 --daemon --pid /tmp/gunicorn.pid
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8000/
+          kill "$(cat /tmp/gunicorn.pid)"

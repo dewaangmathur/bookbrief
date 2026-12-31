@@ -97,6 +97,27 @@ TOTAL                                             70     12923      952     0.00
 A copy of the full summary text is also saved to
 `backend/output/<book>_summary.json`.
 
+## 5. Tests and deployment
+
+```bash
+cd backend
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest
+```
+
+GitHub runs these checks on every pull request and on every push to `main`
+and `claudev1` (`.github/workflows/ci.yml`).
+
+Render deploys `main` automatically once the checks pass:
+
+1. Merge your work into `claudev1`.
+2. Open a pull request from `claudev1` to `main` and merge it.
+3. The checks run on `main`; if they pass, Render deploys. If they fail, the
+   live site stays on the previous version.
+
+One-time setup: Render → the service → **Settings** → **Auto-Deploy** →
+**After CI Checks Pass**.
+
 ## Notes / things you can tune
 
 - `SUMMARY_MODEL` in `.env` — swap models if you want (must be an OpenAI
