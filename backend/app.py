@@ -51,7 +51,7 @@ def _friendly_openai_error(e):
 
 load_dotenv()
 
-from pdf_utils import extract_chapters
+from pdf_utils import extract_chapters, add_book_pages
 from summarizer import summarize_chapter
 from logger_utils import RunLogger, PRICE_INPUT_PER_M, PRICE_OUTPUT_PER_M
 
@@ -202,6 +202,7 @@ def summarize_book():
                     "num_pages":  end - start + 1,
                     "text":       "\n".join(pages_text),
                 })
+            add_book_pages(doc, chapters)
             doc.close()
         else:
             chapters, source, n_pages = extract_chapters(pdf_path, api_key=api_key)
@@ -237,6 +238,9 @@ def summarize_book():
                     "title": ch["title"],
                     "part": ch.get("part"),
                     "pages": ch["num_pages"],
+                    "book_start": ch["book_start"],
+                    "book_end": ch["book_end"],
+                    "book_pages_kind": ch["book_pages_kind"],
                     "summary": summary,
                     "input_tokens": in_tok,
                     "output_tokens": out_tok,
@@ -301,6 +305,22 @@ def summary_blocks(summary, title=""):
     return blocks
 
 
+def book_ref(first, last=None):
+    """'book ref: pages 41–60' for one chapter, or for a run of chapters.
+    Keep in sync with bookRef() in frontend/index.html."""
+    last = last or first
+    start, end = first.get("book_start"), last.get("book_end")
+    if not start or not end:
+        return ""
+    kinds = {first.get("book_pages_kind"), last.get("book_pages_kind")}
+    if len(kinds) > 1:
+        return ""  # one end is a printed number, the other a PDF position
+    prefix = "PDF " if kinds == {"pdf"} else ""
+    if start == end:
+        return f"book ref: {prefix}page {start}"
+    return f"book ref: {prefix}pages {start}–{end}"
+
+
 @app.route("/api/export/docx", methods=["POST"])
 def export_docx():
     """Generate and return a Word (.docx) document from summary data."""
@@ -337,75 +357,70 @@ def export_docx():
     for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
         r_fonts.attrib.pop(qn(attr), None)
 
-    # ── Cover info ───────────────────────────────────────────────────────
-    book_name = (data.get("filename") or "Book Summary").replace(".pdf", "")
-    t = doc.add_paragraph()
-    t.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = t.add_run("BOOKBRIEF — CHAPTER SUMMARY REPORT")
-    run.font.size = Pt(9)
-    run.font.color.rgb = RGBColor(0x6f, 0x66, 0x56)
+    GREY = RGBColor(0x6f, 0x66, 0x56)
+    chapters = data.get("chapters", [])
 
-    title_p = doc.add_paragraph()
-    title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    title_run = title_p.add_run(book_name)
-    title_run.bold = True
-    title_run.font.size = Pt(22)
-    title_run.font.name = 'Georgia'
+    def add_line(text, size=12, bold=False, italic=False, color=None,
+                 after=0, before=0, indent=0, keep=False):
+        p = doc.add_paragraph()
+        r = p.add_run(text)
+        r.font.size = Pt(size)
+        r.bold = bold
+        r.italic = italic
+        if color is not None:
+            r.font.color.rgb = color
+        fmt = p.paragraph_format
+        fmt.space_before = Pt(before)
+        fmt.space_after = Pt(after)
+        fmt.left_indent = Inches(indent)
+        fmt.keep_with_next = keep
+        return p
 
-    s = data.get("stats", {})
-    meta = doc.add_paragraph()
-    meta.add_run(f"Chapters: {len(data.get('chapters', []))}   ·   "
-                 f"Pages: {data.get('total_pages', '—')}   ·   "
-                 f"Model: {s.get('model', 'gpt-4o-mini')}   ·   "
-                 f"Cost: ${s.get('total_cost_usd', 0):.4f}")
-    meta.runs[0].font.size = Pt(10)
-    meta.runs[0].font.color.rgb = RGBColor(0x6f, 0x66, 0x56)
-
-    doc.add_paragraph()  # spacer
+    # ── Title ────────────────────────────────────────────────────────────
+    book_name = re.sub(r"\.pdf$", "", data.get("filename") or "Book Summary", flags=re.I)
+    add_line("BOOKBRIEF — CHAPTER SUMMARY REPORT", size=9, color=GREY,
+             after=6).alignment = WD_ALIGN_PARAGRAPH.CENTER
+    add_line(book_name, size=18, bold=True, after=18)
 
     # ── Table of contents ────────────────────────────────────────────────
-    toc_heading = doc.add_paragraph()
-    toc_run = toc_heading.add_run("Contents")
-    toc_run.bold = True
-    toc_run.font.size = Pt(16)
-
-    for i, ch in enumerate(data.get("chapters", [])):
-        p = doc.add_paragraph()
-        p.paragraph_format.left_indent = Inches(0.1)
-        r = p.add_run(f"{str(i+1).zfill(2)}  {ch.get('title', '')}")
-        r.font.size = Pt(12)
+    add_line("Contents", size=16, bold=True, after=8, keep=True)
+    last_part = None
+    for ch in chapters:
+        part = ch.get("part")
+        if part and part != last_part:
+            add_line(part, after=6, indent=0.1, keep=True)
+        last_part = part
+        add_line(ch.get("title", ""), after=6, indent=0.4 if part else 0.1)
 
     doc.add_page_break()
 
     # ── Chapters ─────────────────────────────────────────────────────────
-    for i, ch in enumerate(data.get("chapters", [])):
-        # Chapter heading
-        h = doc.add_paragraph()
-        num_run = h.add_run(f"{str(i+1).zfill(2)} / {len(data['chapters'])}   ")
-        num_run.font.size = Pt(10)
-        num_run.font.color.rgb = RGBColor(0xA9, 0x78, 0x2F)
-        title_run = h.add_run(ch.get("title", ""))
-        title_run.bold = True
-        title_run.font.size = Pt(17)
-        title_run.font.name = 'Georgia'
+    last_part = None
+    for i, ch in enumerate(chapters):
+        part = ch.get("part")
+        if part and part != last_part:
+            last = i
+            while last + 1 < len(chapters) and chapters[last + 1].get("part") == part:
+                last += 1
+            ref = book_ref(ch, chapters[last])
+            add_line(part, size=16, bold=True, before=12 if i else 0,
+                     after=2 if ref else 6, keep=True)
+            if ref:
+                add_line(f"({ref})", size=9, italic=True, color=GREY, after=8, keep=True)
+        last_part = part
 
-        # Meta
-        m = doc.add_paragraph()
-        m.add_run(f"{ch.get('pages', 0)} pages  ·  ${ch.get('cost_usd', 0):.4f}")
-        m.runs[0].font.size = Pt(9)
-        m.runs[0].font.color.rgb = RGBColor(0x6f, 0x66, 0x56)
+        add_line(ch.get("title", ""), size=14, bold=True, after=2, keep=True)
 
-        # Summary body
-        for text, is_heading in summary_blocks(ch.get("summary"), ch.get("title")):
-            p = doc.add_paragraph()
-            r = p.add_run(text)
-            r.font.size = Pt(12)
-            r.bold = is_heading
-            p.paragraph_format.keep_with_next = is_heading
-            p.paragraph_format.space_after = Pt(6)
-            p.paragraph_format.line_spacing = Pt(16)
+        pages = ch.get("pages", 0)
+        ref = book_ref(ch)
+        meta = f"{pages} page{'' if pages == 1 else 's'}" + (f" ({ref})" if ref else "")
+        add_line(meta, size=9, italic=True, color=GREY, after=6, keep=True)
 
-        doc.add_paragraph()  # spacing between chapters
+        blocks = summary_blocks(ch.get("summary"), ch.get("title"))
+        for n, (text, is_heading) in enumerate(blocks):
+            p = add_line(text, bold=is_heading, keep=is_heading,
+                         after=18 if n == len(blocks) - 1 else 6)
+            p.paragraph_format.line_spacing = 1.15
 
     # ── Save to buffer ───────────────────────────────────────────────────
     buf = io.BytesIO()

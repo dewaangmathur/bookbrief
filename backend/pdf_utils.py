@@ -10,6 +10,7 @@ pdf_utils.py — Chapter extraction with 4-tier strategy:
 import re
 import json
 import os
+from collections import Counter
 import fitz  # PyMuPDF
 from openai import OpenAI
 
@@ -354,6 +355,68 @@ def _auto_split(chapters, source):
     return split, source
 
 
+# ── Page numbers as printed in the book ───────────────────────────────────
+
+_PAGE_NUM_ALONE  = re.compile(r'^\W{0,3}(\d{1,4})\W{0,3}$')
+_PAGE_NUM_HEADER = re.compile(r'^(\d{1,4})\s{2,}\S|\S\s{2,}(\d{1,4})$')
+
+def _printed_page_offset(doc):
+    """
+    Find how far the printed page numbers are shifted from the PDF page index.
+    Every page "votes" with the numbers in its header/footer lines; the real
+    page number gives the same offset on most pages, other numbers do not.
+    Returns the offset (printed = index + offset), or None if there is no
+    clear winner.
+    """
+    votes, text_pages = Counter(), 0
+    for pno in range(doc.page_count):
+        lines = [l.strip() for l in doc[pno].get_text("text", sort=True).split("\n") if l.strip()]
+        if not lines:
+            continue
+        text_pages += 1
+        offsets = set()
+        for line in lines[:2] + lines[-2:]:
+            m = _PAGE_NUM_ALONE.match(line) or _PAGE_NUM_HEADER.search(line)
+            if m:
+                offsets.add(int(next(g for g in m.groups() if g)) - pno)
+        votes.update(offsets)
+
+    if not votes:
+        return None
+    ranked = votes.most_common(2)
+    offset, count = ranked[0]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    if count >= max(3, text_pages * 0.25) and count >= runner_up * 2:
+        return offset
+    return None
+
+
+def add_book_pages(doc, chapters):
+    """
+    Add book_start / book_end / book_pages_kind to every chapter:
+      kind "book" — the page numbers printed in the book
+      kind "pdf"  — position in the PDF file, when printed numbers are unknown
+    """
+    offset = _printed_page_offset(doc)
+    has_labels = offset is None and bool(doc.get_page_labels())
+
+    def printed(pno):
+        if offset is not None:
+            return str(pno + offset) if pno + offset > 0 else None
+        if has_labels:
+            return doc[pno].get_label() or None
+        return None
+
+    for ch in chapters:
+        start, end = printed(ch["start_page"]), printed(ch["end_page"])
+        if start and end:
+            ch["book_start"], ch["book_end"], ch["book_pages_kind"] = start, end, "book"
+        else:
+            ch["book_start"] = str(ch["start_page"] + 1)
+            ch["book_end"]   = str(ch["end_page"] + 1)
+            ch["book_pages_kind"] = "pdf"
+
+
 # ── Main entry point ──────────────────────────────────────────────────────
 
 def extract_chapters(pdf_path: str, api_key: str = None):
@@ -403,5 +466,6 @@ def extract_chapters(pdf_path: str, api_key: str = None):
         ch["text"]      = _clean("\n".join(pages_text))
         ch["num_pages"] = ch["end_page"] - ch["start_page"] + 1
 
+    add_book_pages(doc, chapters)
     doc.close()
     return chapters, source, n_pages
