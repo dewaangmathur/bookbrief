@@ -2952,6 +2952,47 @@ document.getElementById('downloadDocxBtn').addEventListener('click', async () =>
   }, {passive:true});
 })();
 
+// Split a summary into plain paragraphs. The model sometimes answers with
+// Markdown (#, **), which would otherwise show up as stray symbols.
+// Keep in sync with summary_blocks() in backend/app.py.
+function summaryBlocks(summary, title){
+  const strip  = t => t.replace(/\*\*|__/g, '').trim();
+  const blocks = [];
+  let para = [];
+  const flush = () => {
+    const text = strip(para.join('\n'));
+    if(text) blocks.push({ text, heading:false });
+    para = [];
+  };
+  for(const line of (summary || '').split(/\r?\n/)){
+    const h = line.match(/^\s*#{1,6}\s+(.+)$/);
+    if(h){
+      flush();
+      const text = strip(h[1]);
+      // skip a heading that only repeats the chapter title
+      if(text && text !== (title || '').trim()) blocks.push({ text, heading:true });
+    } else if(!line.trim()){
+      flush();
+    } else {
+      para.push(line.trim());
+    }
+  }
+  flush();
+  return blocks;
+}
+
+// 'book ref: pages 41–60' for one chapter, or for a run of chapters.
+// Keep in sync with book_ref() in backend/app.py.
+function bookRef(first, last = first){
+  if(!first.book_start || !last.book_end) return '';
+  // one end is a printed number, the other a PDF position
+  if(first.book_pages_kind !== last.book_pages_kind) return '';
+  const prefix = first.book_pages_kind === 'pdf' ? 'PDF ' : '';
+  return first.book_start === last.book_end
+    ? `book ref: ${prefix}page ${first.book_start}`
+    : `book ref: ${prefix}pages ${first.book_start}–${last.book_end}`;
+}
+
 // ── PDF export ────────────────────────────────────────────────────────────
 downloadPdfBtn.addEventListener('click', () => {
   if(!lastResultData){ return; }
@@ -3005,6 +3046,12 @@ function generateBeautifulPdf(data){
   }
 
   const bookName = (data.filename || 'Book Summary').replace(/\.pdf$/i, '');
+  // Footer uses the full line width before the name is ever shortened
+  function footerName(){
+    sf('normal', 8, MGREY);
+    const fit = doc.splitTextToSize(bookName, TW - 15);
+    return fit.length > 1 ? fit[0] + '…' : bookName;
+  }
   const now      = new Date();
   const dateStr  = now.toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
 
@@ -3026,13 +3073,9 @@ function generateBeautifulPdf(data){
   rule(ty + 4, RULE);
 
   // stats table
-  const s = data.stats;
   const statItems = [
     ['Chapters',   String(data.chapters.length)],
     ['Total pages',String(data.total_pages)],
-    ['Model',      s.model || 'gpt-4o-mini'],
-    ['Total cost', '$' + s.total_cost_usd.toFixed(4)],
-    ['Time',       s.total_time_seconds + 's'],
     ['Generated',  dateStr],
   ];
   let sy = ty + 14;
@@ -3068,9 +3111,22 @@ function generateBeautifulPdf(data){
   let lastPart    = undefined;
   let chIdx       = 0;
 
+  const tocLineH  = 5;   // spacing between wrapped lines of one entry
+  const tocTitleW = TW - 28;
+
   for(const ch of data.chapters){
-    // overflow to next ToC page
-    if(tocY > H - 20){
+    // Long titles wrap onto extra lines — they are never cut off
+    sf('normal', 11, BLACK);
+    const titleLines = doc.splitTextToSize(ch.title || '', tocTitleW);
+    sf('bold', 9, MGREY);
+    const startsPart = hasParts && ch.part !== lastPart;
+    const partLines  = startsPart
+      ? doc.splitTextToSize((ch.part || 'Other').toUpperCase(), TW) : [];
+
+    // overflow to next ToC page (keeps a part heading with its first entry)
+    const needed = (startsPart ? partLines.length * 4 + 8 : 0)
+                 + (titleLines.length - 1) * tocLineH;
+    if(tocY + needed > H - 20){
       footer('Contents');
       newPage();
       tocCurPage = pageNum;
@@ -3080,32 +3136,28 @@ function generateBeautifulPdf(data){
     }
 
     // part heading
-    if(hasParts && ch.part !== lastPart){
+    if(startsPart){
       lastPart = ch.part;
       if(tocY > 32) tocY += 3;
       sf('bold', 9, MGREY);
-      doc.text((ch.part || 'Other').toUpperCase(), ML, tocY);
-      tocY += 5;
+      partLines.forEach((l, i) => doc.text(l, ML, tocY + i * 4));
+      tocY += (partLines.length - 1) * 4 + 5;
       rule(tocY - 1, RULE);
       tocY += 4;
     }
 
-    const rowH = 7.5;
+    const rowH   = 7.5;
+    const rowTop = tocY - 6;
+    const tocIndent = ch.part ? 6 : 0;
 
-    // number
-    sf('bold', 9, MGREY);
-    doc.text(String(chIdx + 1).padStart(2,'0'), ML, tocY);
-
-    // title — truncate to fit
+    // title — wrapped; the leader and page number sit on its last line
     sf('normal', 11, BLACK);
-    const maxW   = TW - 28;
-    const full   = ch.title || '';
-    const fitted = doc.splitTextToSize(full, maxW)[0];
-    doc.text(fitted + (fitted.length < full.length ? '…' : ''), ML + 10, tocY);
+    titleLines.forEach((l, i) => doc.text(l, ML + tocIndent, tocY + i * tocLineH));
+    const usedW = doc.getTextWidth(titleLines[titleLines.length - 1] || '') + tocIndent;
+    tocY += (titleLines.length - 1) * tocLineH;
 
     // dotted leader
     sf('normal', 8, [180,180,180]);
-    const usedW     = doc.getTextWidth(fitted) + 10;
     const dotsStart = ML + usedW + 2;
     const dotsEnd   = W - MR - 16;
     if(dotsEnd > dotsStart + 4){
@@ -3119,7 +3171,7 @@ function generateBeautifulPdf(data){
 
     // store for back-fill
     tocEntries.push({ chapterIdx: chIdx, pdfPage: tocCurPage,
-                      x: ML, y: tocY - 6, w: TW, h: rowH });
+                      x: ML, y: rowTop, w: TW, h: tocY - 6 + rowH - rowTop });
 
     tocY += rowH;
     chIdx++;
@@ -3141,72 +3193,82 @@ function generateBeautifulPdf(data){
   for(let ci = 0; ci < data.chapters.length; ci++){
     const ch = data.chapters[ci];
 
+    const startsPart = ch.part && (ci === 0 || data.chapters[ci - 1].part !== ch.part);
+
+    // ── Measure the headings first so they always fit in full ────────
+    sf('bold', 16, BLACK);
+    const partHead = startsPart ? doc.splitTextToSize(ch.part, TW) : [];
+    sf('bold', 14, BLACK);
+    const chHead = doc.splitTextToSize(ch.title || '', TW);
+    const headH  = (startsPart ? partHead.length * 7 + 6 : 0) + chHead.length * 6.2 + 8;
+
     // ── Spacing / page break between chapters ────────────────────────
     if(ci > 0){
-      cy += 8;
-      if(cy + MIN_CH_SPACE > FOOTER_Y){
-        // not enough room — move to next page
-        footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
+      cy += startsPart ? 10 : 7;
+      // keep the heading together with its first lines of text
+      if(cy + Math.max(headH + lineH * 3, MIN_CH_SPACE) > FOOTER_Y){
+        footer(footerName());
         newPage();
         cy = 20;
-      } else {
-        // draw a thin full-width divider
-        doc.setDrawColor(...BLACK);
-        doc.setLineWidth(0.4);
-        doc.line(ML, cy - 3, W - MR, cy - 3);
-        cy += 3;
       }
     }
 
     // ── Record destination page for ToC links ───────────────────────
     chapterPageMap[ci] = pageNum;
 
-    // ── Chapter heading ─────────────────────────────────────────────
-    // small chapter counter top-right
-    sf('normal', 9, MGREY);
-    doc.text(`${String(ci+1).padStart(2,'0')} / ${data.chapters.length}`, W - MR, cy, {align:'right'});
-
-    // part label
-    if(ch.part){
-      sf('normal', 7.5, MGREY);
-      doc.text(ch.part.toUpperCase(), ML, cy);
-      cy += 5.5;
+    // ── Part heading, once, above its first chapter ─────────────────
+    if(startsPart){
+      let last = ci;
+      while(data.chapters[last + 1]?.part === ch.part) last++;
+      sf('bold', 16, BLACK);
+      partHead.forEach(l => { doc.text(l, ML, cy); cy += 7; });
+      const ref = bookRef(ch, data.chapters[last]);
+      if(ref){
+        cy -= 1.5;
+        sf('italic', 9, MGREY);
+        doc.text(`(${ref})`, ML, cy);
+        cy += 7.5;
+      }
     }
 
-    // title — big and bold
-    sf('bold', 18, BLACK);
-    const hLines = doc.splitTextToSize(ch.title || '', TW - 18);
-    hLines.forEach(l => { doc.text(l, ML, cy); cy += 8; });
+    // ── Chapter heading ─────────────────────────────────────────────
+    sf('bold', 14, BLACK);
+    chHead.forEach(l => { doc.text(l, ML, cy); cy += 6.2; });
 
-    // meta line
-    sf('normal', 7.5, MGREY);
-    doc.text(`${ch.pages} pages · $${ch.cost_usd.toFixed(4)}`, ML, cy);
-    cy += 4;
-    doc.setDrawColor(...RULE); doc.setLineWidth(0.25);
-    doc.line(ML, cy, W - MR, cy);
+    // where to find it in the book
+    const ref = bookRef(ch);
+    cy -= 1;
+    sf('italic', 9, MGREY);
+    doc.text(`${ch.pages} page${ch.pages === 1 ? '' : 's'}${ref ? ` (${ref})` : ''}`, ML, cy);
     cy += 7;
 
     // ── Body paragraphs ─────────────────────────────────────────────
-    sf('normal', 12, BLACK);
-
-    for(const para of (ch.summary || '').split(/\n\n+/)){
-      if(!para.trim()) continue;
-      const lines = doc.splitTextToSize(para.trim(), TW);
-
-      if(cy + lines.length * lineH > FOOTER_Y){
-        footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
-        newPage();
-        cy = 20;
-        sf('normal', 10, BLACK);
+    // Always 12pt. Drawn line by line so a paragraph can continue on the
+    // next page; the font is set again after each page break because the
+    // footer changes it.
+    for(const block of summaryBlocks(ch.summary, ch.title)){
+      const style = block.heading ? 'bold' : 'normal';
+      sf(style, 12, BLACK);
+      const lines = doc.splitTextToSize(block.text, TW);
+      // a sub-heading must keep at least two lines of text below it
+      let room = block.heading ? lines.length + 2 : 1;
+      for(const line of lines){
+        if(cy + (room - 1) * lineH > FOOTER_Y){
+          footer(footerName());
+          newPage();
+          cy = 20;
+          sf(style, 12, BLACK);
+        }
+        room = 1;
+        doc.text(line, ML, cy);
+        cy += lineH;
       }
-
-      doc.text(lines, ML, cy);
-      cy += lines.length * lineH + 3;
+      cy += 3;
     }
   }
 
   // stamp footer on last content page
-  footer(bookName.length > 60 ? bookName.slice(0,57)+'…' : bookName);
+  footer(footerName());
 
   // ── Back-fill: ToC page numbers + clickable links ────────────────────
   // Uses per-entry pdfPage so multi-page ToCs are handled correctly
@@ -3218,7 +3280,7 @@ function generateBeautifulPdf(data){
 
     // erase placeholder and write real page number
     doc.setFillColor(...WHITE);
-    doc.rect(W - MR - 12, entry.y, 12, entry.h, 'F');
+    doc.rect(W - MR - 12, entry.y + entry.h - 7.5, 12, 7.5, 'F');
     sf('normal', 9, BLACK);
     doc.text(String(dest), W - MR, entry.y + entry.h - 1.5, {align:'right'});
 
